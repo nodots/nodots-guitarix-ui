@@ -133,3 +133,34 @@ test.describe("saving presets", () => {
     await expect(dialog.getByRole("button", { name: "Replace" })).toBeVisible();
   });
 });
+
+test.describe("effect controls", () => {
+  test("opens an effect and turns one of its controls", async ({ page, request }) => {
+    await openConnected(page);
+    await page.getByRole("button", { name: "Chorus Mono controls" }).click();
+    const level = page.getByRole("slider", { name: "Chorus Mono Level" });
+    await expect(level).toBeVisible();
+    await expect(page.getByRole("slider", { name: "Chorus Mono Dry/Wet" })).toBeVisible();
+    await level.focus();
+    await page.keyboard.press("End");
+    await expect.poll(() => lastCall(request, "set")).toEqual({ method: "set", params: ["chorus_mono.level", 1] });
+  });
+
+  test("log-scale controls cover their full range", async ({ page, request }) => {
+    await openConnected(page);
+    await page.getByRole("button", { name: "WaveSharper controls" }).click();
+    const hiPass = page.getByRole("slider", { name: "WaveSharper Hi Pass" });
+    await hiPass.focus();
+    await page.keyboard.press("End");
+    await expect.poll(() => lastCall(request, "set")).toEqual({ method: "set", params: ["distortion2.Hfreq", 2000] });
+    await page.keyboard.press("Home");
+    await expect.poll(() => lastCall(request, "set")).toEqual({ method: "set", params: ["distortion2.Hfreq", 20] });
+    await expect(page.getByLabel("WaveSharper Hi Pass value")).toHaveText("20");
+  });
+
+  test("the on/off switch does not open or close the controls", async ({ page }) => {
+    await openConnected(page);
+    await page.getByRole("checkbox", { name: "Chorus Mono" }).click();
+    await expect(page.getByRole("slider", { name: "Chorus Mono Level" })).toBeHidden();
+  });
+});

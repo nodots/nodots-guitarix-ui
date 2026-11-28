@@ -55,6 +55,9 @@ describe("EngineStore against the fake engine", () => {
     expect(s.values["cab.select"]).toBe(0);
     expect(s.values["chorus_mono.on_off"]).toBeDefined();
     expect(s.runState).toBe("running");
+    expect(s.values["chorus_mono.freq"]).toEqual(expect.any(Number));
+    expect(s.values["distortion2.Hfreq"]).toEqual(expect.any(Number));
+    expect(s.values).not.toHaveProperty("graphiceq.v1");
   });
 
   it("polls float meters and shows their levels", async () => {

@@ -16,6 +16,10 @@ export interface ParamInfo {
   upper?: number;
   step?: number;
   options?: EnumOption[];
+  /** `d_flags` bit 1: shown on a log scale; `step` is then a ratio, not an increment. */
+  logScale: boolean;
+  /** `do_not_save`: a value the engine reports (a meter), not a setting. */
+  readOnly: boolean;
 }
 
 const KINDS: ReadonlySet<string> = new Set(["Bool", "Int", "Float", "Enum", "FloatEnum", "String", "JConv", "Osc", "Seq"]);
@@ -62,6 +66,8 @@ export function parseParameterList(result: unknown): Map<string, ParamInfo> {
       lower: num(inner.lower),
       upper: num(inner.upper),
       step: num(inner.step),
+      logScale: (Number(p.d_flags) & 1) === 1,
+      readOnly: Boolean(p.do_not_save),
     };
     if (Array.isArray(body.value_names)) {
       const names = body.value_names;
@@ -85,6 +91,23 @@ export function parsePluginList(result: unknown): Map<string, string> {
       const name = typeof entry.name === "string" && entry.name !== "" ? entry.name : entry.id;
       out.set(entry.id, name);
     }
+  }
+  return out;
+}
+
+/** Rack bookkeeping and the on/off switch, shown elsewhere or not at all. */
+const NOT_CONTROLS = new Set(["on_off", "position", "pp", "s_h"]);
+const CONTROL_KINDS: ReadonlySet<ParamKind> = new Set(["Float", "Int", "Enum", "FloatEnum", "Bool"]);
+
+/** The settings a rack unit's panel shows, in the engine's order. */
+export function effectControls(params: ReadonlyMap<string, ParamInfo>, unit: string): ParamInfo[] {
+  const prefix = `${unit}.`;
+  const out: ParamInfo[] = [];
+  for (const p of params.values()) {
+    if (!p.id.startsWith(prefix)) continue;
+    const suffix = p.id.slice(prefix.length);
+    if (NOT_CONTROLS.has(suffix) || p.readOnly || p.name === "" || !CONTROL_KINDS.has(p.kind)) continue;
+    out.push(p);
   }
   return out;
 }
