@@ -1,0 +1,186 @@
+/**
+ * A stand-in for `websockify -> guitarix -N -p 7000`, for development and browser tests.
+ *
+ * Replies come from test/fixtures/engine-0.46.0.json, recorded from the office-media
+ * Pi's engine on 2026-11-28. It mimics the engine quirks the UI must handle: string
+ * reply ids, errors with id null, `set` not echoed to its sender, and a closed
+ * connection (the real engine segfaults) when get_updates names a non-float parameter.
+ *
+ * HTTP on the same port: GET /calls lists received calls; POST /reset restores the recorded
+ * state, clears the call log and drops connected clients (they reconnect).
+ */
+import { readFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { join } from "node:path";
+import { WebSocketServer, type WebSocket } from "ws";
+import { JsonStream } from "../../src/rpc/jsonStream";
+import { parseParameterList } from "../../src/model/params";
+
+type Fixture = Record<string, { result?: unknown } | unknown[]>;
+
+export interface FakeEngine {
+  port: number;
+  calls: { method: string; params: unknown[] }[];
+  close(): Promise<void>;
+}
+
+interface Conn {
+  ws: WebSocket;
+  listens: Set<string>;
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+export function startFakeEngine(port: number, fixturePath = join(process.cwd(), "test/fixtures/engine-0.46.0.json")): Promise<FakeEngine> {
+  const fixture: Fixture = JSON.parse(readFileSync(fixturePath, "utf8"));
+  const result = (key: string): unknown => {
+    const entry = fixture[key];
+    if (!isRecord(entry)) throw new Error(`fixture has no ${key}`);
+    return entry.result;
+  };
+  const params = parseParameterList(result("parameterlist"));
+  const calls: FakeEngine["calls"] = [];
+  const values = new Map<string, unknown>([...params].map(([id, p]) => [id, p.value]));
+  const current = result('get:["system.current_bank", "system.current_preset"]');
+  if (!isRecord(current)) throw new Error("fixture: bad current preset");
+  const initial = {
+    bank: String(current["system.current_bank"]),
+    preset: String(current["system.current_preset"]),
+    engine: String(result("getstate")),
+  };
+  const state = { ...initial };
+  const reset = () => {
+    Object.assign(state, initial);
+    values.clear();
+    for (const [id, p] of params) values.set(id, p.value);
+    calls.length = 0;
+  };
+  const conns = new Set<Conn>();
+  let tuner: ReturnType<typeof setInterval> | null = null;
+
+  const send = (c: Conn, msg: unknown) => c.ws.send(JSON.stringify(msg) + "\n");
+  const broadcast = (token: string, method: string, params: unknown[], except?: Conn) => {
+    for (const c of conns) {
+      if (c !== except && (c.listens.has(token) || c.listens.has("all"))) send(c, { jsonrpc: "2.0", method, params });
+    }
+  };
+
+  const handle = (c: Conn, req: Record<string, unknown>) => {
+    const method = String(req.method);
+    const p: unknown[] = Array.isArray(req.params) ? req.params : [];
+    calls.push({ method, params: p });
+    const reply = (value: unknown) => {
+      if (req.id !== undefined) send(c, { jsonrpc: "2.0", id: String(req.id), result: value });
+    };
+    const error = (code: number, message: string) => send(c, { jsonrpc: "2.0", id: null, error: { code, message } });
+
+    switch (method) {
+      case "getversion":
+      case "banks":
+      case "pluginlist":
+      case "parameterlist":
+        return reply(result(method));
+      case "getstate":
+        return reply(state.engine);
+      case "get_rack_unit_order":
+        return reply(result(`get_rack_unit_order:[${Number(p[0])}]`));
+      case "presets": {
+        if (p.length !== 1) return error(-32602, "presets: Invalid param -- wrong argument count");
+        const entry = fixture[`presets:${JSON.stringify(p)}`];
+        if (!isRecord(entry)) return error(-32602, "presets: Invalid params -- unknown bank");
+        return reply(entry.result);
+      }
+      case "get": {
+        const out: Record<string, unknown> = {};
+        for (const id of p.map(String)) {
+          if (id === "system.current_bank") out[id] = state.bank;
+          else if (id === "system.current_preset") out[id] = state.preset;
+          else if (id.startsWith("sys.")) {
+            const entry = result(`get:${JSON.stringify([id])}`);
+            out[id] = isRecord(entry) ? entry[id] : null;
+          } else out[id] = values.get(id) ?? null;
+        }
+        return reply(out);
+      }
+      case "set": {
+        for (let i = 0; i + 1 < p.length; i += 2) values.set(String(p[i]), p[i + 1]);
+        return broadcast("param", "set", p, c);
+      }
+      case "setpreset":
+        state.bank = String(p[0]);
+        state.preset = String(p[1]);
+        return broadcast("preset", "preset_changed", [state.bank, state.preset]);
+      case "setstate":
+        state.engine = String(p[0]);
+        return broadcast("state", "state_changed", [state.engine]);
+      case "switch_tuner":
+        if (tuner) clearInterval(tuner);
+        tuner = Number(p[0]) ? setInterval(() => broadcast("freq", "tuner_changed", [110.37, -23.94]), 100) : null;
+        return;
+      case "get_updates": {
+        for (const id of p.map(String)) {
+          if (params.get(id)?.kind !== "Float") {
+            // The 0.46.0 engine dereferences a null cast here and dies.
+            c.ws.terminate();
+            return;
+          }
+        }
+        return broadcast("param", "set", p.flatMap((id) => [id, 0.25]));
+      }
+      case "listen":
+        for (const t of p) c.listens.add(String(t));
+        return;
+      case "unlisten":
+        for (const t of p) c.listens.delete(String(t));
+        return;
+      default:
+        return error(-32601, `Method not found -- '${method}'`);
+    }
+  };
+
+  const http: Server = createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/calls") {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(calls));
+    } else if (req.method === "POST" && req.url === "/reset") {
+      reset();
+      for (const c of conns) c.ws.terminate();
+      res.writeHead(204).end();
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  const wss = new WebSocketServer({ server: http, path: "/json" });
+  wss.on("connection", (ws) => {
+    const c: Conn = { ws, listens: new Set() };
+    conns.add(c);
+    const stream = new JsonStream();
+    ws.on("message", (data) => {
+      for (const msg of stream.push(data.toString())) if (isRecord(msg)) handle(c, msg);
+    });
+    ws.on("close", () => conns.delete(c));
+  });
+
+  return new Promise((resolve) => {
+    http.listen(port, "127.0.0.1", () => {
+      const address = http.address();
+      resolve({
+        port: typeof address === "object" && address ? address.port : port,
+        calls,
+        close: () =>
+          new Promise((done) => {
+            if (tuner) clearInterval(tuner);
+            for (const c of conns) c.ws.terminate();
+            wss.close();
+            http.close(() => done());
+          }),
+      });
+    });
+  });
+}
+
+if (process.argv[1] && process.argv[1].endsWith("server.ts")) {
+  const port = Number(process.env.FAKE_ENGINE_PORT ?? 7700);
+  void startFakeEngine(port).then((e) => console.log(`fake guitarix engine on ws://127.0.0.1:${e.port}/json`));
+}
