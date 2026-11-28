@@ -164,3 +164,55 @@ test.describe("effect controls", () => {
     await expect(page.getByRole("slider", { name: "Chorus Mono Level" })).toBeHidden();
   });
 });
+
+test.describe("rack editing", () => {
+  async function rackNames(page: Page, rack: string): Promise<string[]> {
+    return page
+      .getByRole("list", { name: rack })
+      .getByRole("checkbox")
+      .evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? ""));
+  }
+
+  test("moves an effect up; the amp stays first", async ({ page, request }) => {
+    await openConnected(page);
+    await page.getByRole("button", { name: "Edit rack" }).click();
+    await expect(page.getByRole("button", { name: "Move Amp up" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Remove Amp" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Move Chorus Mono up" })).toBeDisabled();
+    await page.getByRole("button", { name: "Move Treble Boost up" }).click();
+    await expect.poll(() => rackNames(page, "Effects rack")).toEqual(["Amp", "Treble Boost", "Chorus Mono", "WaveSharper", "Graphic EQ", "Peak EQ"]);
+    await expect.poll(() => lastCall(request, "insert_rack_unit")).toEqual({ method: "insert_rack_unit", params: ["highbooster", "chorus_mono", 0] });
+  });
+
+  test("removes an effect", async ({ page, request }) => {
+    await openConnected(page);
+    await page.getByRole("button", { name: "Edit rack" }).click();
+    await page.getByRole("button", { name: "Remove WaveSharper" }).click();
+    await expect.poll(() => rackNames(page, "Effects rack")).toEqual(["Amp", "Chorus Mono", "Treble Boost", "Graphic EQ", "Peak EQ"]);
+    await expect.poll(() => lastCall(request, "remove_rack_unit")).toEqual({ method: "remove_rack_unit", params: ["distortion2", 0] });
+  });
+
+  test("adds an effect from a searchable list, switched off", async ({ page, request }) => {
+    await openConnected(page);
+    await page.getByRole("button", { name: "Edit rack" }).click();
+    await page.getByRole("button", { name: "Add effect to Effects rack" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add effect" });
+    await dialog.getByRole("textbox", { name: "Search" }).fill("volu");
+    await dialog.getByRole("button", { name: "Volume" }).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => rackNames(page, "Effects rack")).toEqual(["Amp", "Chorus Mono", "Treble Boost", "WaveSharper", "Graphic EQ", "Peak EQ", "Volume"]);
+    await expect(page.getByRole("checkbox", { name: "Volume" })).not.toBeChecked();
+    await expect.poll(() => lastCall(request, "insert_rack_unit")).toEqual({ method: "insert_rack_unit", params: ["gain", "", 0] });
+  });
+
+  test("adds a stereo effect to the stereo rack", async ({ page, request }) => {
+    await openConnected(page);
+    await page.getByRole("button", { name: "Edit rack" }).click();
+    await page.getByRole("button", { name: "Add effect to Stereo rack" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add effect" });
+    await expect(dialog.getByText("Reverb", { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: "Plate Reverb" }).click();
+    await expect.poll(() => rackNames(page, "Stereo rack")).toEqual(["Plate Reverb"]);
+    await expect.poll(() => lastCall(request, "insert_rack_unit")).toEqual({ method: "insert_rack_unit", params: ["dattorros_progenitor", "", 1] });
+  });
+});

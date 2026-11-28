@@ -10,6 +10,16 @@ export interface BankInfo {
   mutable: boolean;
 }
 
+/** An effect that can be added to a rack (from `sys.visible_*_plugins`). */
+export interface AvailableEffect {
+  id: string;
+  name: string;
+  category: string;
+}
+
+/** The amp head: first in the mono rack, not moved or removed from the UI. */
+export const AMP_UNIT = "ampstack";
+
 export interface EngineSnapshot {
   status: ConnectionStatus;
   version: string | null;
@@ -23,7 +33,11 @@ export interface EngineSnapshot {
   presets: Readonly<Record<string, readonly string[]>>;
   current: { bank: string; preset: string };
   runState: EngineRunState | null;
+  /** Mono rack order (the guitar chain, amp first). */
   rack: readonly string[];
+  /** Stereo rack order (after the amp, e.g. reverbs). */
+  stereoRack: readonly string[];
+  available: { mono: readonly AvailableEffect[]; stereo: readonly AvailableEffect[] };
   tuner: { on: boolean; hz: number; semitones: number } | null;
   meters: { left: number; right: number };
 }
@@ -41,11 +55,14 @@ const EMPTY: EngineSnapshot = {
   current: { bank: "", preset: "" },
   runState: null,
   rack: [],
+  stereoRack: [],
+  available: { mono: [], stereo: [] },
   tuner: null,
   meters: { left: 0, right: 0 },
 };
 
-const LISTEN = ["preset", "state", "param", "freq", "presetlist_changed", "units_changed"];
+// Guitarix 0.46.0 sends rack_units_changed to "logger" listeners (send_rack_changed uses f_log_message).
+const LISTEN = ["preset", "state", "param", "freq", "presetlist_changed", "units_changed", "logger"];
 const METER_POLL_MS = 100;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -145,6 +162,46 @@ export class EngineStore {
     this.update({ engineMessage: null });
   }
 
+  /** Adds an effect at the end of its rack. The engine adds it switched off. */
+  addUnit(id: string, stereo: boolean): void {
+    this.client.notify("insert_rack_unit", [id, "", stereo ? 1 : 0]);
+    this.setRack(stereo, [...this.rackOf(stereo).filter((u) => u !== id), id]);
+    this.refreshSoon();
+  }
+
+  /** Moves an effect one place up (-1) or down (1). The amp stays first. */
+  moveUnit(id: string, stereo: boolean, direction: -1 | 1): void {
+    if (id === AMP_UNIT) throw new Error("The amp stays first in the rack");
+    const rack = [...this.rackOf(stereo)];
+    const from = rack.indexOf(id);
+    const to = from + direction;
+    if (from < 0 || to < 0 || to >= rack.length) return;
+    if (rack[to] === AMP_UNIT) throw new Error("Effects can't move above the amp");
+    rack.splice(from, 1);
+    rack.splice(to, 0, id);
+    this.client.notify("insert_rack_unit", [id, rack[to + 1] ?? "", stereo ? 1 : 0]);
+    this.setRack(stereo, rack);
+  }
+
+  removeUnit(id: string, stereo: boolean): void {
+    if (id === AMP_UNIT) throw new Error("The amp can't be removed");
+    this.client.notify("remove_rack_unit", [id, stereo ? 1 : 0]);
+    this.setRack(stereo, this.rackOf(stereo).filter((u) => u !== id));
+    this.refreshSoon();
+  }
+
+  private rackOf(stereo: boolean): readonly string[] {
+    return stereo ? this.snap.stereoRack : this.snap.rack;
+  }
+
+  private setRack(stereo: boolean, order: string[]) {
+    this.update(stereo ? { stereoRack: order } : { rack: order });
+  }
+
+  private refreshSoon() {
+    void this.refreshPreset().catch((e: unknown) => this.fail(e));
+  }
+
   setRunState(state: EngineRunState): void {
     this.client.notify("setstate", [state]);
     this.update({ runState: state });
@@ -215,14 +272,36 @@ export class EngineStore {
     return { bank: String(v["system.current_bank"] ?? ""), preset: String(v["system.current_preset"] ?? "") };
   }
 
-  /** Rack order and the values the UI shows; both change when a preset loads. */
+  /** Rack orders, addable effects and the values the UI shows; all change when a preset loads. */
   private async refreshPreset() {
-    const rack = strings(await this.client.call("get_rack_unit_order", [0]), "rack order");
-    const effectIds = rack.flatMap((u) => effectControls(this.snap.params, u).map((p) => p.id));
-    const ids = [...AMP_CONTROLS.map((c) => c.id), ...rack.map((u) => `${u}.on_off`), ...effectIds].filter((id) => this.snap.params.has(id));
+    const [mono, stereo, visible] = await Promise.all([
+      this.client.call("get_rack_unit_order", [0]),
+      this.client.call("get_rack_unit_order", [1]),
+      this.client.call("get", ["sys.visible_mono_plugins", "sys.visible_stereo_plugins"]),
+    ]);
+    const rack = strings(mono, "rack order");
+    const stereoRack = strings(stereo, "stereo rack order");
+    if (!isRecord(visible)) throw new Error("get sys.visible_*_plugins: unexpected reply");
+    const available = {
+      mono: this.readAvailable(visible["sys.visible_mono_plugins"], rack),
+      stereo: this.readAvailable(visible["sys.visible_stereo_plugins"], stereoRack),
+    };
+    const units = [...rack, ...stereoRack];
+    const effectIds = units.flatMap((u) => effectControls(this.snap.params, u).map((p) => p.id));
+    const ids = [...AMP_CONTROLS.map((c) => c.id), ...units.map((u) => `${u}.on_off`), ...effectIds].filter((id) => this.snap.params.has(id));
     const values = await this.client.call("get", ids);
     if (!isRecord(values)) throw new Error("get: unexpected reply");
-    this.update({ rack, values: { ...this.snap.values, ...values } });
+    this.update({ rack, stereoRack, available, values: { ...this.snap.values, ...values } });
+  }
+
+  private readAvailable(list: unknown, rack: readonly string[]): AvailableEffect[] {
+    if (!Array.isArray(list)) return [];
+    const inRack = new Set(rack);
+    return list.flatMap((p) =>
+      isRecord(p) && typeof p.id === "string" && !inRack.has(p.id) && p.id !== AMP_UNIT
+        ? [{ id: p.id, name: typeof p.name === "string" && p.name ? p.name : p.id, category: typeof p.category === "string" ? p.category : "" }]
+        : [],
+    );
   }
 
   private onNotification(method: string, params: unknown[]) {
@@ -253,9 +332,15 @@ export class EngineStore {
           this.update({ tuner: { on: true, hz: params[0], semitones: params[1] } });
         }
         return;
-      case "rack_units_changed":
-        void this.refreshPreset().catch((e: unknown) => this.fail(e));
+      case "rack_units_changed": {
+        // params: [[stereo, unit, unit, ...]]
+        const msg = params[0];
+        if (Array.isArray(msg) && msg.length > 0) {
+          this.setRack(Boolean(msg[0]), msg.slice(1).map(String));
+        }
+        this.refreshSoon();
         return;
+      }
       case "presetlist_changed":
         void this.refreshBanks().catch((e: unknown) => this.fail(e));
         return;

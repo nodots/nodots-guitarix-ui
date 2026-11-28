@@ -67,9 +67,17 @@ export function startFakeEngine(port: number, fixturePath = join(process.cwd(), 
     );
   };
   let banks = recordedBanks();
+  const recordedRack = (stereo: number): string[] => {
+    const raw = result(`get_rack_unit_order:[${stereo}]`);
+    return Array.isArray(raw) ? raw.map(String) : [];
+  };
+  const racks = { mono: recordedRack(0), stereo: recordedRack(1) };
+  const rackKey = (stereo: number): "mono" | "stereo" => (stereo ? "stereo" : "mono");
   const reset = () => {
     Object.assign(state, initial);
     banks = recordedBanks();
+    racks.mono = recordedRack(0);
+    racks.stereo = recordedRack(1);
     values.clear();
     for (const [id, p] of params) values.set(id, p.value);
     calls.length = 0;
@@ -103,7 +111,28 @@ export function startFakeEngine(port: number, fixturePath = join(process.cwd(), 
       case "getstate":
         return reply(state.engine);
       case "get_rack_unit_order":
-        return reply(result(`get_rack_unit_order:[${Number(p[0])}]`));
+        return reply(racks[rackKey(Number(p[0]))]);
+      case "insert_rack_unit": {
+        // Observed on 0.46.0: inserts before p[1], or at the end for ""; moves a unit already
+        // in the rack; a new unit starts switched off. The new order goes to "logger" listeners.
+        const [unit, before, stereo] = [String(p[0]), String(p[1]), Number(p[2]) ? 1 : 0];
+        if (!params.has(`${unit}.on_off`)) return error(-32602, `insert_rack_unit: Invalid param -- unit ${unit} unknown`);
+        const key = rackKey(stereo);
+        const rack = racks[key].filter((u) => u !== unit);
+        const at = before === "" ? -1 : rack.indexOf(before);
+        if (!racks[key].includes(unit)) values.set(`${unit}.on_off`, 0);
+        rack.splice(at < 0 ? rack.length : at, 0, unit);
+        racks[key] = rack;
+        return broadcast("logger", "rack_units_changed", [[stereo, ...rack]]);
+      }
+      case "remove_rack_unit": {
+        const [unit, stereo] = [String(p[0]), Number(p[1]) ? 1 : 0];
+        const key = rackKey(stereo);
+        if (!racks[key].includes(unit)) return;
+        racks[key] = racks[key].filter((u) => u !== unit);
+        values.set(`${unit}.on_off`, 0);
+        return broadcast("logger", "rack_units_changed", [[stereo, ...racks[key]]]);
+      }
       case "presets": {
         if (p.length !== 1) return error(-32602, "presets: Invalid param -- wrong argument count");
         const bank = banks.find((b) => b.name === String(p[0]));
@@ -137,7 +166,13 @@ export function startFakeEngine(port: number, fixturePath = join(process.cwd(), 
         for (const id of p.map(String)) {
           if (id === "system.current_bank") out[id] = state.bank;
           else if (id === "system.current_preset") out[id] = state.preset;
-          else if (id.startsWith("sys.")) {
+          else if (id === "sys.visible_mono_plugins" || id === "sys.visible_stereo_plugins") {
+            // Recorded with another preset loaded: box_visible follows this engine's racks.
+            const entry = result(`get:${JSON.stringify([id])}`);
+            const list = isRecord(entry) && Array.isArray(entry[id]) ? entry[id] : [];
+            const rack = racks[id.includes("stereo") ? "stereo" : "mono"];
+            out[id] = list.map((pl: unknown) => (isRecord(pl) ? { ...pl, box_visible: rack.includes(String(pl.id)) ? 1 : 0 } : pl));
+          } else if (id.startsWith("sys.")) {
             const entry = result(`get:${JSON.stringify([id])}`);
             out[id] = isRecord(entry) ? entry[id] : null;
           } else out[id] = values.get(id) ?? null;
