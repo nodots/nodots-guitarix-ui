@@ -216,3 +216,16 @@ test.describe("rack editing", () => {
     await expect.poll(() => lastCall(request, "insert_rack_unit")).toEqual({ method: "insert_rack_unit", params: ["dattorros_progenitor", "", 1] });
   });
 });
+
+test.describe("effect placement", () => {
+  test("puts an effect before the amp", async ({ page, request }) => {
+    await openConnected(page);
+    await expect(page.getByText("On · after amp").first()).toBeVisible();
+    await page.getByRole("button", { name: "Chorus Mono controls" }).click();
+    const placement = page.getByRole("group", { name: "Chorus Mono placement" });
+    await expect(placement.getByRole("button", { name: "After amp" })).toHaveAttribute("aria-pressed", "true");
+    await placement.getByRole("button", { name: "Before amp" }).click();
+    await expect(placement.getByRole("button", { name: "Before amp" })).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(() => lastCall(request, "set")).toEqual({ method: "set", params: ["chorus_mono.pp", 1] });
+  });
+});

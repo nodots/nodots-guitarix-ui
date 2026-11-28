@@ -1,5 +1,19 @@
 import { useState, type ReactNode } from "react";
-import { Box, Button, Collapse, IconButton, List, ListItem, ListItemText, Paper, Stack, Switch, Typography } from "@mui/material";
+import {
+  Box,
+  Button,
+  Collapse,
+  IconButton,
+  List,
+  ListItem,
+  ListItemText,
+  Paper,
+  Stack,
+  Switch,
+  ToggleButton,
+  ToggleButtonGroup,
+  Typography,
+} from "@mui/material";
 import { numberValue, useEngine, useEngineStore } from "../engine/EngineContext";
 import { AMP_UNIT } from "../engine/EngineStore";
 import { effectControls } from "../model/params";
@@ -17,6 +31,18 @@ function Icon({ d, rotate = 0 }: { d: string; rotate?: number }) {
 const CHEVRON = "M9 6l6 6-6 6";
 const ARROW_UP = "M12 19V5M6 11l6-6 6 6";
 const CROSS = "M6 6l12 12M18 6L6 18";
+
+/**
+ * `<unit>.pp` places a mono effect before ("pre") or after ("post") the amp. Checked on
+ * the Pi 2026-11-28: "pre" moves the unit ahead of the amp module in the processing chain.
+ */
+function placement(params: ReturnType<typeof useEngine>["params"], values: Record<string, unknown>, unit: string) {
+  const info = params.get(`${unit}.pp`);
+  const pre = info?.options?.findIndex((o) => o.id === "pre") ?? -1;
+  const post = info?.options?.findIndex((o) => o.id === "post") ?? -1;
+  if (!info || pre < 0 || post < 0) return null;
+  return { id: info.id, pre, post, isPre: numberValue(values[info.id]) === pre };
+}
 
 function Rack({ title, stereo, editing }: { title: string; stereo: boolean; editing: boolean }) {
   const snap = useEngine();
@@ -48,7 +74,9 @@ function Rack({ title, stereo, editing }: { title: string; stereo: boolean; edit
           const isAmp = unit === AMP_UNIT;
           // The amp head has its own panel.
           const controls = isAmp ? [] : effectControls(params, unit);
-          const open = openUnit === unit && controls.length > 0 && !editing;
+          const place = isAmp || stereo ? null : placement(params, values, unit);
+          const hasPanel = controls.length > 0 || place !== null;
+          const open = openUnit === unit && hasPanel && !editing;
           const aboveIsAmp = rack[index - 1] === AMP_UNIT;
           let actions: ReactNode = (
             <Switch edge="end" checked={on} onChange={(_, c) => store.setParam(onId, c ? 1 : 0)} inputProps={{ "aria-label": name }} />
@@ -73,17 +101,36 @@ function Rack({ title, stereo, editing }: { title: string; stereo: boolean; edit
             <Box component="li" key={unit} sx={{ listStyle: "none", borderBottom: 1, borderColor: "divider" }}>
               <ListItem component="div" disableGutters secondaryAction={actions} sx={{ pr: editing && !isAmp ? 26 : 8 }}>
                 <Stack direction="row" alignItems="center" gap={0.5} sx={{ minWidth: 0 }}>
-                  {controls.length > 0 && !editing ? (
+                  {hasPanel && !editing ? (
                     <IconButton size="small" aria-label={`${name} controls`} aria-expanded={open} onClick={() => setOpenUnit(open ? null : unit)}>
                       <Icon d={CHEVRON} rotate={open ? 90 : 0} />
                     </IconButton>
                   ) : (
                     <Box sx={{ width: 34, flexShrink: 0 }} />
                   )}
-                  <ListItemText primary={name} secondary={on ? "On" : "Off"} />
+                  <ListItemText
+                    primary={name}
+                    secondary={`${on ? "On" : "Off"}${place ? ` · ${place.isPre ? "before" : "after"} amp` : ""}`}
+                  />
                 </Stack>
               </ListItem>
               <Collapse in={open} unmountOnExit>
+                {place && (
+                  <Box sx={{ pl: 5, pr: 1, pb: 1.5 }}>
+                    <ToggleButtonGroup
+                      exclusive
+                      size="small"
+                      value={place.isPre ? "pre" : "post"}
+                      aria-label={`${name} placement`}
+                      onChange={(_, v: "pre" | "post" | null) => {
+                        if (v) store.setParam(place.id, v === "pre" ? place.pre : place.post);
+                      }}
+                    >
+                      <ToggleButton value="pre">Before amp</ToggleButton>
+                      <ToggleButton value="post">After amp</ToggleButton>
+                    </ToggleButtonGroup>
+                  </Box>
+                )}
                 <Box sx={{ display: "grid", gap: 1.5, gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", pb: 2, pl: 5, pr: 1 }}>
                   {controls.map((p) => (
                     <ParamControl key={p.id} param={p} value={values[p.id]} label={`${name} ${p.name}`} />

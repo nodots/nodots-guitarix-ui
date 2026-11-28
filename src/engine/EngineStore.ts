@@ -288,7 +288,12 @@ export class EngineStore {
     };
     const units = [...rack, ...stereoRack];
     const effectIds = units.flatMap((u) => effectControls(this.snap.params, u).map((p) => p.id));
-    const ids = [...AMP_CONTROLS.map((c) => c.id), ...units.map((u) => `${u}.on_off`), ...effectIds].filter((id) => this.snap.params.has(id));
+    const ids = [
+      ...AMP_CONTROLS.map((c) => c.id),
+      ...units.map((u) => `${u}.on_off`),
+      ...units.map((u) => `${u}.pp`),
+      ...effectIds,
+    ].filter((id) => this.snap.params.has(id));
     const values = await this.client.call("get", ids);
     if (!isRecord(values)) throw new Error("get: unexpected reply");
     this.update({ rack, stereoRack, available, values: { ...this.snap.values, ...this.normalizeAll(values) } });
