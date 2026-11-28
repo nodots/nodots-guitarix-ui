@@ -1,0 +1,221 @@
+import { GxClient, type ConnectionStatus } from "../rpc/GxClient";
+import { parseParameterList, parsePluginList, type ParamInfo } from "../model/params";
+import { AMP_CONTROLS, MASTER_ID, MASTER_MAX_DB, METER_IDS } from "../model/controls";
+
+export type EngineRunState = "running" | "bypassed" | "stopped";
+
+export interface EngineSnapshot {
+  status: ConnectionStatus;
+  version: string | null;
+  error: string | null;
+  params: ReadonlyMap<string, ParamInfo>;
+  values: Readonly<Record<string, unknown>>;
+  pluginNames: ReadonlyMap<string, string>;
+  banks: readonly string[];
+  presets: Readonly<Record<string, readonly string[]>>;
+  current: { bank: string; preset: string };
+  runState: EngineRunState | null;
+  rack: readonly string[];
+  tuner: { on: boolean; hz: number; semitones: number } | null;
+  meters: { left: number; right: number };
+}
+
+const EMPTY: EngineSnapshot = {
+  status: "closed",
+  version: null,
+  error: null,
+  params: new Map(),
+  values: {},
+  pluginNames: new Map(),
+  banks: [],
+  presets: {},
+  current: { bank: "", preset: "" },
+  runState: null,
+  rack: [],
+  tuner: null,
+  meters: { left: 0, right: 0 },
+};
+
+const LISTEN = ["preset", "state", "param", "freq", "presetlist_changed", "units_changed"];
+const METER_POLL_MS = 100;
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function isRunState(v: unknown): v is EngineRunState {
+  return v === "running" || v === "bypassed" || v === "stopped";
+}
+
+function strings(v: unknown, what: string): string[] {
+  if (!Array.isArray(v) || !v.every((x) => typeof x === "string")) {
+    throw new Error(`${what}: expected a list of names, got ${JSON.stringify(v).slice(0, 120)}`);
+  }
+  return v;
+}
+
+/** Holds what the UI shows and turns UI actions into engine calls. */
+export class EngineStore {
+  private snap: EngineSnapshot = EMPTY;
+  private listeners = new Set<() => void>();
+  private meterTimer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(private readonly client: GxClient) {
+    client.onStatus((status) => {
+      this.update({ status });
+      if (status === "open") void this.load();
+      else this.stopMeters();
+    });
+    client.onNotification((method, params) => this.onNotification(method, params));
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (): EngineSnapshot => this.snap;
+
+  start(): void {
+    this.client.connect();
+  }
+
+  stop(): void {
+    this.stopMeters();
+    this.client.close();
+  }
+
+  setParam(id: string, value: number): void {
+    const info = this.snap.params.get(id);
+    if (!info) throw new Error(`unknown parameter ${id}`);
+    let v = value;
+    if (info.lower !== undefined) v = Math.max(info.lower, v);
+    if (info.upper !== undefined) v = Math.min(info.upper, v);
+    if (id === MASTER_ID) v = Math.min(MASTER_MAX_DB, v);
+    this.client.notify("set", [id, v]);
+    this.update({ values: { ...this.snap.values, [id]: v } });
+  }
+
+  loadPreset(bank: string, preset: string): void {
+    this.client.notify("setpreset", [bank, preset]);
+  }
+
+  async showBank(bank: string): Promise<void> {
+    if (this.snap.presets[bank]) return;
+    const list = strings(await this.client.call("presets", [bank]), `presets ${bank}`);
+    this.update({ presets: { ...this.snap.presets, [bank]: list } });
+  }
+
+  setRunState(state: EngineRunState): void {
+    this.client.notify("setstate", [state]);
+    this.update({ runState: state });
+  }
+
+  setTuner(on: boolean): void {
+    this.client.notify("switch_tuner", [on ? 1 : 0]);
+    this.update({ tuner: on ? { on: true, hz: 0, semitones: 0 } : null });
+  }
+
+  private update(patch: Partial<EngineSnapshot>) {
+    this.snap = { ...this.snap, ...patch };
+    for (const l of this.listeners) l();
+  }
+
+  private fail(err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("guitarix:", message);
+    this.update({ error: message });
+  }
+
+  private async load() {
+    try {
+      this.client.notify("listen", LISTEN);
+      const [version, paramList, pluginList, banks, current, runState] = await Promise.all([
+        this.client.call("getversion"),
+        this.client.call("parameterlist"),
+        this.client.call("pluginlist"),
+        this.client.call("banks"),
+        this.client.call("get", ["system.current_bank", "system.current_preset"]),
+        this.client.call("getstate"),
+      ]);
+      const params = parseParameterList(paramList);
+      const bankNames = Array.isArray(banks) ? banks.flatMap((b) => (isRecord(b) && typeof b.name === "string" ? [b.name] : [])) : [];
+      this.update({
+        version: Array.isArray(version) ? String(version[2]) : null,
+        params,
+        pluginNames: parsePluginList(pluginList),
+        banks: bankNames,
+        current: this.readCurrent(current),
+        runState: isRunState(runState) ? runState : null,
+        error: null,
+      });
+      await this.refreshPreset();
+      await this.showBank(this.snap.current.bank);
+      this.startMeters();
+    } catch (err) {
+      this.fail(err);
+    }
+  }
+
+  private readCurrent(v: unknown): { bank: string; preset: string } {
+    if (!isRecord(v)) throw new Error(`current preset: unexpected reply ${JSON.stringify(v)}`);
+    return { bank: String(v["system.current_bank"] ?? ""), preset: String(v["system.current_preset"] ?? "") };
+  }
+
+  /** Rack order and the values the UI shows; both change when a preset loads. */
+  private async refreshPreset() {
+    const rack = strings(await this.client.call("get_rack_unit_order", [0]), "rack order");
+    const ids = [...AMP_CONTROLS.map((c) => c.id), ...rack.map((u) => `${u}.on_off`)].filter((id) => this.snap.params.has(id));
+    const values = await this.client.call("get", ids);
+    if (!isRecord(values)) throw new Error("get: unexpected reply");
+    this.update({ rack, values: { ...this.snap.values, ...values } });
+  }
+
+  private onNotification(method: string, params: unknown[]) {
+    switch (method) {
+      case "set": {
+        const values: Record<string, unknown> = { ...this.snap.values };
+        let meters = this.snap.meters;
+        for (let i = 0; i + 1 < params.length; i += 2) {
+          const id = String(params[i]);
+          const v = params[i + 1];
+          if (id === "maxlevel.left" && typeof v === "number") meters = { ...meters, left: v };
+          else if (id === "maxlevel.right" && typeof v === "number") meters = { ...meters, right: v };
+          else values[id] = v;
+        }
+        this.update({ values, meters });
+        return;
+      }
+      case "preset_changed":
+        this.update({ current: { bank: String(params[0] ?? ""), preset: String(params[1] ?? "") } });
+        void this.refreshPreset().catch((e: unknown) => this.fail(e));
+        void this.showBank(String(params[0] ?? "")).catch((e: unknown) => this.fail(e));
+        return;
+      case "state_changed":
+        if (isRunState(params[0])) this.update({ runState: params[0] });
+        return;
+      case "tuner_changed":
+        if (this.snap.tuner && typeof params[0] === "number" && typeof params[1] === "number") {
+          this.update({ tuner: { on: true, hz: params[0], semitones: params[1] } });
+        }
+        return;
+      case "rack_units_changed":
+        void this.refreshPreset().catch((e: unknown) => this.fail(e));
+        return;
+      case "presetlist_changed":
+        this.update({ presets: {} });
+        void this.showBank(this.snap.current.bank).catch((e: unknown) => this.fail(e));
+        return;
+    }
+  }
+
+  private startMeters() {
+    this.stopMeters();
+    this.meterTimer = setInterval(() => this.client.notify("get_updates", [...METER_IDS]), METER_POLL_MS);
+  }
+
+  private stopMeters() {
+    if (this.meterTimer) clearInterval(this.meterTimer);
+    this.meterTimer = null;
+  }
+}
