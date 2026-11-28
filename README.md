@@ -22,6 +22,8 @@ Engine quirks handled in `src/rpc/GxClient.ts` (observed on 0.46.0):
 - `FUNCTION` methods must be calls and `PROCEDURE` methods notifications (`src/rpc/methods.ts`, from the 0.46.0 source). Calling a procedure with an id returns invalid JSON (`"result": }`); a function sent as a notification does nothing. The client refuses both.
 - A request must not end with a newline over the WebSocket.
 
+Effects: each rack unit with settings opens to show them as sliders, selects or switches, built from the engine's parameter list. Left out: `on_off` (the row's switch), `position`, `pp`, `s_h`, unnamed parameters and meters (`do_not_save`). Parameters with `d_flags` 1 (filter frequencies, Q) get a log-scale slider; their `step` is a ratio. The engine gives no units, so values show as plain numbers.
+
 Saving: **Save** overwrites the current preset (`save_current`), and is off for factory banks, which the engine refuses. **Save as** writes the current settings to a preset in a writable bank, or creates the bank (`save_preset`); the saved preset becomes the current one.
 
 The master slider stops at −6 dB (`MASTER_MAX_DB` in `src/model/controls.ts`).

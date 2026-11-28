@@ -1,5 +1,5 @@
 import { GxClient, type ConnectionStatus } from "../rpc/GxClient";
-import { parseParameterList, parsePluginList, type ParamInfo } from "../model/params";
+import { effectControls, parseParameterList, parsePluginList, type ParamInfo } from "../model/params";
 import { AMP_CONTROLS, MASTER_ID, MASTER_MAX_DB, METER_IDS } from "../model/controls";
 
 export type EngineRunState = "running" | "bypassed" | "stopped";
@@ -218,7 +218,8 @@ export class EngineStore {
   /** Rack order and the values the UI shows; both change when a preset loads. */
   private async refreshPreset() {
     const rack = strings(await this.client.call("get_rack_unit_order", [0]), "rack order");
-    const ids = [...AMP_CONTROLS.map((c) => c.id), ...rack.map((u) => `${u}.on_off`)].filter((id) => this.snap.params.has(id));
+    const effectIds = rack.flatMap((u) => effectControls(this.snap.params, u).map((p) => p.id));
+    const ids = [...AMP_CONTROLS.map((c) => c.id), ...rack.map((u) => `${u}.on_off`), ...effectIds].filter((id) => this.snap.params.has(id));
     const values = await this.client.call("get", ids);
     if (!isRecord(values)) throw new Error("get: unexpected reply");
     this.update({ rack, values: { ...this.snap.values, ...values } });
