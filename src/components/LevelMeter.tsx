@@ -22,7 +22,7 @@ function Bar({ label, peak }: { label: string; peak: number }) {
           variant="determinate"
           value={pct}
           color={clipping ? "error" : "secondary"}
-          sx={{ height: 12, borderRadius: 6, "& .MuiLinearProgress-bar": { transition: "none" } }}
+          sx={{ height: 12, borderRadius: 6, bgcolor: "action.hover", "& .MuiLinearProgress-bar": { transition: "none" } }}
           aria-label={`Output ${label}`}
         />
       </Box>
