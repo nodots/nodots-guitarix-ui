@@ -60,6 +60,26 @@ describe("EngineStore against the fake engine", () => {
     expect(s.values).not.toHaveProperty("graphiceq.v1");
   });
 
+  it("shows enum settings as option indexes, whether the engine sends the index or the option id", async () => {
+    // Recorded on the Pi 2026-11-28: get returns enum values as option ids ("6C16", "4x12"),
+    // and a set notification passes on what the sender sent, index or id.
+    const s = await until(store, (s) => s.rack.length > 0);
+    const tube = s.params.get("tube.select")!;
+    expect(s.values["tube.select"]).toBe(3);
+    expect(tube.options![3]!.id).toBe("6DJ8");
+    expect(s.values["cab.select"]).toBe(0);
+    const other = new GxClient(`ws://127.0.0.1:${engine.port}/json`, nodeSocket, { reconnectMs: 60_000 });
+    await new Promise<void>((resolve) => {
+      other.onStatus((st) => st === "open" && resolve());
+      other.connect();
+    });
+    other.notify("set", ["cab.select", "2x12"]);
+    await until(store, (s) => s.values["cab.select"] === 1);
+    other.notify("set", ["cab.select", 2]);
+    await until(store, (s) => s.values["cab.select"] === 2);
+    other.close();
+  });
+
   it("polls float meters and shows their levels", async () => {
     const s = await until(store, (s) => s.meters.left > 0);
     expect(s.meters).toEqual({ left: 0.25, right: 0.25 });

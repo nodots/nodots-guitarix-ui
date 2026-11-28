@@ -83,6 +83,13 @@ export function startFakeEngine(port: number, fixturePath = join(process.cwd(), 
     calls.length = 0;
   };
   const conns = new Set<Conn>();
+  /** As the 0.46.0 engine answers `get`: enum values as their option id, not the index. */
+  const getValue = (id: string): unknown => {
+    const v = values.get(id);
+    const options = params.get(id)?.options;
+    if (options && typeof v === "number") return options[v]?.id ?? v;
+    return v ?? null;
+  };
   let tuner: ReturnType<typeof setInterval> | null = null;
 
   const send = (c: Conn, msg: unknown) => c.ws.send(JSON.stringify(msg) + "\n");
@@ -175,12 +182,18 @@ export function startFakeEngine(port: number, fixturePath = join(process.cwd(), 
           } else if (id.startsWith("sys.")) {
             const entry = result(`get:${JSON.stringify([id])}`);
             out[id] = isRecord(entry) ? entry[id] : null;
-          } else out[id] = values.get(id) ?? null;
+          } else out[id] = getValue(id);
         }
         return reply(out);
       }
       case "set": {
-        for (let i = 0; i + 1 < p.length; i += 2) values.set(String(p[i]), p[i + 1]);
+        for (let i = 0; i + 1 < p.length; i += 2) {
+          const id = String(p[i]);
+          const v = p[i + 1];
+          const options = params.get(id)?.options;
+          // The engine accepts an enum as index or option id; keep the index.
+          values.set(id, options && typeof v === "string" ? options.findIndex((o) => o.id === v) : v);
+        }
         return broadcast("param", "set", p, c);
       }
       case "setpreset":

@@ -291,7 +291,28 @@ export class EngineStore {
     const ids = [...AMP_CONTROLS.map((c) => c.id), ...units.map((u) => `${u}.on_off`), ...effectIds].filter((id) => this.snap.params.has(id));
     const values = await this.client.call("get", ids);
     if (!isRecord(values)) throw new Error("get: unexpected reply");
-    this.update({ rack, stereoRack, available, values: { ...this.snap.values, ...values } });
+    this.update({ rack, stereoRack, available, values: { ...this.snap.values, ...this.normalizeAll(values) } });
+  }
+
+  /**
+   * Enum values arrive as the option id from `get` ("6C16", "4x12" on 0.46.0) and as
+   * whatever the sender sent in `set` notifications. The UI keeps the option index.
+   */
+  private normalize(id: string, v: unknown): unknown {
+    const options = this.snap.params.get(id)?.options;
+    if (!options || typeof v !== "string") return v;
+    const index = options.findIndex((o) => o.id === v);
+    if (index < 0) {
+      console.error(`guitarix: ${id} = ${JSON.stringify(v)} is not one of its options`);
+      return v;
+    }
+    return index;
+  }
+
+  private normalizeAll(values: Record<string, unknown>): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const [id, v] of Object.entries(values)) out[id] = this.normalize(id, v);
+    return out;
   }
 
   private readAvailable(list: unknown, rack: readonly string[]): AvailableEffect[] {
@@ -314,7 +335,7 @@ export class EngineStore {
           const v = params[i + 1];
           if (id === "maxlevel.left" && typeof v === "number") meters = { ...meters, left: v };
           else if (id === "maxlevel.right" && typeof v === "number") meters = { ...meters, right: v };
-          else values[id] = v;
+          else values[id] = this.normalize(id, v);
         }
         this.update({ values, meters });
         return;
