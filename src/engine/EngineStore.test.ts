@@ -117,6 +117,72 @@ describe("EngineStore against the fake engine", () => {
     expect(s.engineMessage).toBe("save_current: bank is immutable");
   });
 
+  describe("rack editing", () => {
+    const MONO = ["ampstack", "chorus_mono", "highbooster", "distortion2", "graphiceq", "eq"];
+
+    it("lists the effects that can be added, by rack, without those already in it", async () => {
+      const s = await until(store, (s) => s.available.mono.length > 0);
+      expect(s.available.mono.find((e) => e.id === "gain")).toEqual({ id: "gain", name: "Volume", category: expect.any(String) });
+      expect(s.available.mono.some((e) => e.id === "chorus_mono")).toBe(false);
+      expect(s.available.stereo.length).toBeGreaterThan(0);
+      expect(s.stereoRack).toEqual([]);
+    });
+
+    it("adds an effect at the end of its rack, switched off", async () => {
+      await until(store, (s) => s.rack.length > 0 && s.available.mono.length > 0);
+      store.addUnit("gain", false);
+      const s = await until(store, (s) => s.rack.at(-1) === "gain");
+      expect(s.rack).toEqual([...MONO, "gain"]);
+      await vi.waitFor(() => expect(engine.calls.filter((c) => c.method === "insert_rack_unit").at(-1)?.params).toEqual(["gain", "", 0]));
+      await until(store, (s) => s.values["gain.on_off"] === 0);
+      expect(store.getSnapshot().available.mono.some((e) => e.id === "gain")).toBe(false);
+    });
+
+    it("moves an effect up and down, never above the amp", async () => {
+      await until(store, (s) => s.rack.length > 0);
+      store.moveUnit("highbooster", false, -1);
+      await until(store, (s) => s.rack[1] === "highbooster");
+      await vi.waitFor(() => expect(engine.calls.filter((c) => c.method === "insert_rack_unit").at(-1)?.params).toEqual(["highbooster", "chorus_mono", 0]));
+      store.moveUnit("highbooster", false, 1);
+      await until(store, (s) => s.rack[2] === "highbooster");
+      await vi.waitFor(() => expect(engine.calls.filter((c) => c.method === "insert_rack_unit").at(-1)?.params).toEqual(["highbooster", "distortion2", 0]));
+      store.moveUnit("eq", false, 1);
+      expect(store.getSnapshot().rack.at(-1)).toBe("eq");
+      expect(() => store.moveUnit("chorus_mono", false, -1)).toThrow(/amp/);
+      expect(() => store.moveUnit("ampstack", false, 1)).toThrow(/amp/);
+    });
+
+    it("moves the last-but-one effect to the end with an empty 'before'", async () => {
+      await until(store, (s) => s.rack.length > 0);
+      store.moveUnit("graphiceq", false, 1);
+      await until(store, (s) => s.rack.at(-1) === "graphiceq");
+      await vi.waitFor(() => expect(engine.calls.filter((c) => c.method === "insert_rack_unit").at(-1)?.params).toEqual(["graphiceq", "", 0]));
+    });
+
+    it("removes an effect, but not the amp", async () => {
+      await until(store, (s) => s.rack.length > 0);
+      store.removeUnit("distortion2", false);
+      const s = await until(store, (s) => !s.rack.includes("distortion2"));
+      expect(s.rack).toEqual(MONO.filter((u) => u !== "distortion2"));
+      await vi.waitFor(() => expect(engine.calls.filter((c) => c.method === "remove_rack_unit").at(-1)?.params).toEqual(["distortion2", 0]));
+      await until(store, (s) => s.available.mono.some((e) => e.id === "distortion2"));
+      expect(() => store.removeUnit("ampstack", false)).toThrow(/amp/);
+    });
+
+    it("follows rack changes made by another client", async () => {
+      await until(store, (s) => s.rack.length > 0);
+      const other = new GxClient(`ws://127.0.0.1:${engine.port}/json`, nodeSocket, { reconnectMs: 60_000 });
+      await new Promise<void>((resolve) => {
+        other.onStatus((st) => st === "open" && resolve());
+        other.connect();
+      });
+      other.notify("insert_rack_unit", ["gain", "chorus_mono", 0]);
+      const s = await until(store, (s) => s.rack.includes("gain"));
+      expect(s.rack.slice(0, 3)).toEqual(["ampstack", "gain", "chorus_mono"]);
+      other.close();
+    });
+  });
+
   it("shows tuner readings while the tuner is on", async () => {
     await until(store, (s) => s.params.size > 0);
     store.setTuner(true);
