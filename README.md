@@ -11,11 +11,18 @@ Licensed under the GNU General Public License v3.0; see `LICENSE`.
 The engine runs as `guitarix -N -p 7000`. Its JSON-RPC port has no authentication, so on the Pi it lives in a private network namespace, and the browser reaches it as `wss://<host>/json` through websockify and Caddy's login. The UI uses:
 
 - `parameterlist`, `pluginlist`, `banks`, `presets`, `get`, `get_rack_unit_order` to load state;
-- `set`, `setpreset`, `setstate`, `switch_tuner` for changes;
+- `set`, `setpreset`, `setstate`, `switch_tuner`, `save_current`, `save_preset` for changes;
 - `get_updates ["maxlevel.left", "maxlevel.right"]` every 100 ms for the output meter (float ids only: Guitarix 0.46.0 crashes on a non-float id there);
 - `listen` for `set`, `preset_changed`, `state_changed` and `tuner_changed` notifications.
 
-Engine quirks handled in `src/rpc/GxClient.ts`: reply ids come back as strings, errors come back with `id: null` (they belong to the oldest pending call), and a request must not end with a newline.
+Engine quirks handled in `src/rpc/GxClient.ts` (observed on 0.46.0):
+
+- Reply ids come back as strings.
+- Errors come back with `id: null`, for calls and notifications alike, so they cannot be matched to a call. The UI shows them in a banner; a call with no reply fails after 10 s.
+- `FUNCTION` methods must be calls and `PROCEDURE` methods notifications (`src/rpc/methods.ts`, from the 0.46.0 source). Calling a procedure with an id returns invalid JSON (`"result": }`); a function sent as a notification does nothing. The client refuses both.
+- A request must not end with a newline over the WebSocket.
+
+Saving: **Save** overwrites the current preset (`save_current`), and is off for factory banks, which the engine refuses. **Save as** writes the current settings to a preset in a writable bank, or creates the bank (`save_preset`); the saved preset becomes the current one.
 
 The master slider stops at −6 dB (`MASTER_MAX_DB` in `src/model/controls.ts`).
 

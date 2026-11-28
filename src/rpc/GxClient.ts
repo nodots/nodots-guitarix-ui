@@ -1,4 +1,5 @@
 import { JsonStream } from "./jsonStream";
+import { FUNCTIONS, PROCEDURES } from "./methods";
 
 /** The subset of the browser WebSocket the client uses; tests supply a fake. */
 export interface SocketLike {
@@ -17,6 +18,7 @@ interface Pending {
   method: string;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -28,10 +30,12 @@ function isRecord(v: unknown): v is Record<string, unknown> {
  *
  * Engine quirks it handles (observed on 0.46.0):
  * - The reply `id` is a string even when the request's was a number.
- * - Errors raised while handling a request come back with `id: null`. The engine
- *   answers requests in order, so such an error belongs to the oldest pending call.
- * - Requests must not end with "\n": the engine parses each read on its own and
- *   answers a stray newline with a parse error.
+ * - Errors raised while handling a message come back with `id: null`, for calls and
+ *   notifications alike, so they cannot be matched to a call. They go to
+ *   onEngineError; a call that gets no reply is rejected after callTimeoutMs.
+ * - FUNCTION methods must be calls and PROCEDURE methods notifications (see methods.ts).
+ * - Requests must not end with "\n" over the WebSocket: the engine parses each frame
+ *   on its own and answers a stray newline with a parse error.
  */
 export class GxClient {
   private socket: SocketLike | null = null;
@@ -41,16 +45,19 @@ export class GxClient {
   private stream = new JsonStream();
   private notificationHandlers = new Set<NotificationHandler>();
   private statusHandlers = new Set<(s: ConnectionStatus) => void>();
+  private errorHandlers = new Set<(message: string) => void>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
   private readonly reconnectMs: number;
+  private readonly callTimeoutMs: number;
 
   constructor(
     private readonly url: string,
     private readonly makeSocket: (url: string) => SocketLike = browserSocket,
-    options: { reconnectMs?: number } = {},
+    options: { reconnectMs?: number; callTimeoutMs?: number } = {},
   ) {
     this.reconnectMs = options.reconnectMs ?? 1000;
+    this.callTimeoutMs = options.callTimeoutMs ?? 10_000;
   }
 
   connect(): void {
@@ -75,18 +82,28 @@ export class GxClient {
   }
 
   call(method: string, params: unknown[] = []): Promise<unknown> {
+    if (!FUNCTIONS.has(method)) {
+      throw new Error(PROCEDURES.has(method) ? `${method} is a procedure: use notify()` : `unknown engine method ${method}`);
+    }
     if (this.status !== "open" || !this.socket) {
       return Promise.reject(new Error(`Guitarix engine not connected (calling ${method})`));
     }
     const id = String(this.nextId++);
     const socket = this.socket;
     return new Promise((resolve, reject) => {
-      this.pending.push({ id, method, resolve, reject });
+      const timer = setTimeout(() => {
+        this.pending = this.pending.filter((p) => p.id !== id);
+        reject(new Error(`${method}: no reply within ${this.callTimeoutMs} ms`));
+      }, this.callTimeoutMs);
+      this.pending.push({ id, method, resolve, reject, timer });
       socket.send(JSON.stringify({ jsonrpc: "2.0", method, params, id }));
     });
   }
 
   notify(method: string, params: unknown[] = []): void {
+    if (!PROCEDURES.has(method)) {
+      throw new Error(FUNCTIONS.has(method) ? `${method} is a function: use call()` : `unknown engine method ${method}`);
+    }
     if (this.status !== "open" || !this.socket) return;
     this.socket.send(JSON.stringify({ jsonrpc: "2.0", method, params }));
   }
@@ -94,6 +111,11 @@ export class GxClient {
   onNotification(handler: NotificationHandler): () => void {
     this.notificationHandlers.add(handler);
     return () => this.notificationHandlers.delete(handler);
+  }
+
+  onEngineError(handler: (message: string) => void): () => void {
+    this.errorHandlers.add(handler);
+    return () => this.errorHandlers.delete(handler);
   }
 
   onStatus(handler: (s: ConnectionStatus) => void): () => void {
@@ -111,6 +133,7 @@ export class GxClient {
     this.socket = null;
     const pending = this.pending;
     this.pending = [];
+    for (const p of pending) clearTimeout(p.timer);
     for (const p of pending) p.reject(new Error(`Guitarix connection closed before ${p.method} returned`));
     this.setStatus("closed");
     if (!this.stopped) {
@@ -132,18 +155,21 @@ export class GxClient {
       for (const h of this.notificationHandlers) h(msg.method, params);
       return;
     }
-    let index: number;
     if (msg.id === null || msg.id === undefined) {
-      index = 0;
-    } else {
-      const id = String(msg.id);
-      index = this.pending.findIndex((p) => p.id === id);
+      const err = isRecord(msg.error) ? msg.error : {};
+      const message = typeof err.message === "string" ? err.message : JSON.stringify(msg).slice(0, 200);
+      console.error("guitarix engine error:", message);
+      for (const h of this.errorHandlers) h(message);
+      return;
     }
+    const id = String(msg.id);
+    const index = this.pending.findIndex((p) => p.id === id);
     const target = this.pending[index];
     if (index < 0 || !target) {
       throw new Error(`Guitarix reply matches no pending call: ${JSON.stringify(msg).slice(0, 200)}`);
     }
     this.pending.splice(index, 1);
+    clearTimeout(target.timer);
     if (isRecord(msg.error)) {
       const message = typeof msg.error.message === "string" ? msg.error.message : JSON.stringify(msg.error);
       target.reject(new Error(message));

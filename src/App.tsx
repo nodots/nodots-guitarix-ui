@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { Alert, Box, CssBaseline, ThemeProvider, useMediaQuery } from "@mui/material";
 import { makeTheme } from "./theme";
-import { useEngine } from "./engine/EngineContext";
+import { useEngine, useEngineStore } from "./engine/EngineContext";
 import { TopBar } from "./components/TopBar";
 import { PresetPanel } from "./components/PresetPanel";
 import { AmpPanel } from "./components/AmpPanel";
@@ -10,13 +10,19 @@ import { TunerPanel } from "./components/TunerPanel";
 import { LevelMeter } from "./components/LevelMeter";
 
 function Layout() {
-  const { error, status } = useEngine();
+  const { error, status, engineMessage } = useEngine();
+  const store = useEngineStore();
   return (
     <Box sx={{ minHeight: "100%", display: "flex", flexDirection: "column" }}>
       <TopBar />
       {error && (
         <Alert severity="error" sx={{ mx: 2, mt: 2 }}>
           {error}
+        </Alert>
+      )}
+      {engineMessage && (
+        <Alert severity="error" sx={{ mx: 2, mt: 2 }} onClose={() => store.dismissMessage()}>
+          Guitarix: {engineMessage}
         </Alert>
       )}
       {status !== "open" && !error && (

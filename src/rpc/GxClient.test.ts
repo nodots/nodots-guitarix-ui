@@ -52,15 +52,47 @@ describe("GxClient", () => {
     await expect(p).resolves.toEqual([1, 1, "0.46.0"]);
   });
 
-  it("rejects the oldest pending call on an error with id null", async () => {
+  it("reports an id-null error without touching pending calls", async () => {
     const { client, sock } = setup();
-    const first = client.call("presets");
-    const second = client.call("getstate");
-    const secondId = sock.lastRequest().id;
-    sock.deliver('{"jsonrpc": "2.0","id": null,"error": {"code": -32602,"message": "presets: Invalid param -- wrong argument count"}}');
-    await expect(first).rejects.toThrow("presets: Invalid param -- wrong argument count");
-    sock.deliver(`{"jsonrpc":"2.0","id":"${secondId}","result":"running"}`);
-    await expect(second).resolves.toBe("running");
+    const errors: string[] = [];
+    client.onEngineError((m) => errors.push(m));
+    const pending = client.call("getstate");
+    const id = sock.lastRequest().id;
+    // Verbatim from the engine on 2026-11-28, after the notification save_current on a factory bank.
+    // Notifications can fail too, so an id-null error cannot be matched to a call.
+    sock.deliver('{"jsonrpc": "2.0","id": null,"error": {"code": -32001,"message": "save_current: bank is immutable"}}\n');
+    expect(errors).toEqual(["save_current: bank is immutable"]);
+    sock.deliver(`{"jsonrpc":"2.0","id":"${id}","result":"running"}`);
+    await expect(pending).resolves.toBe("running");
+  });
+
+  it("rejects a call the engine never answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: FakeSocket[] = [];
+      const client = new GxClient("ws://test/json", () => {
+        const s = new FakeSocket();
+        sockets.push(s);
+        return s;
+      }, { callTimeoutMs: 5000 });
+      client.connect();
+      sockets[0]!.open();
+      const p = client.call("presets", ["no such bank"]);
+      const check = expect(p).rejects.toThrow(/presets: no reply within 5000 ms/);
+      vi.advanceTimersByTime(5001);
+      await check;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses to call a procedure or notify a function", () => {
+    const { client, sock } = setup();
+    // save_current answers an id'd call with invalid JSON; bank_remove ignores a notification.
+    expect(() => client.call("save_current")).toThrow(/procedure/);
+    expect(() => client.notify("bank_remove", ["x"])).toThrow(/function/);
+    expect(() => client.notify("no_such_method")).toThrow(/unknown/);
+    expect(sock.sent).toEqual([]);
   });
 
   it("delivers notifications to subscribers", () => {

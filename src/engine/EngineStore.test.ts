@@ -80,6 +80,40 @@ describe("EngineStore against the fake engine", () => {
     expect(s.current.bank).toBe("Musiclab");
   });
 
+  it("lists banks with their read-only flag", async () => {
+    const s = await until(store, (s) => s.banks.length > 0);
+    expect(s.banks).toEqual([
+      { name: "Scratchpad", mutable: true },
+      { name: "Musiclab", mutable: false },
+    ]);
+    expect(store.canSaveCurrent()).toBe(false);
+  });
+
+  it("saves as a new preset in a new bank and makes it current", async () => {
+    await until(store, (s) => s.rack.length > 0);
+    store.savePresetAs("My Rig", "Clean test");
+    const s = await until(store, (s) => s.current.preset === "Clean test" && s.banks.some((b) => b.name === "My Rig"));
+    expect(s.current.bank).toBe("My Rig");
+    await until(store, (s) => (s.presets["My Rig"] ?? []).includes("Clean test"));
+    expect(store.canSaveCurrent()).toBe(true);
+    store.saveCurrent();
+    await vi.waitFor(() => expect(engine.calls.at(-1)).toEqual({ method: "save_current", params: [] }));
+  });
+
+  it("refuses to save over a factory preset", async () => {
+    await until(store, (s) => s.rack.length > 0);
+    expect(() => store.saveCurrent()).toThrow(/read-only/);
+    expect(() => store.savePresetAs("Musiclab", "x")).toThrow(/read-only/);
+  });
+
+  it("shows engine errors", async () => {
+    await until(store, (s) => s.rack.length > 0);
+    // bypass the store's guard to make the engine itself refuse
+    (store as unknown as { client: { notify(m: string, p: unknown[]): void } }).client.notify("save_current", []);
+    const s = await until(store, (s) => s.engineMessage !== null);
+    expect(s.engineMessage).toBe("save_current: bank is immutable");
+  });
+
   it("shows tuner readings while the tuner is on", async () => {
     await until(store, (s) => s.params.size > 0);
     store.setTuner(true);
