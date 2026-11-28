@@ -4,6 +4,12 @@ import { AMP_CONTROLS, MASTER_ID, MASTER_MAX_DB, METER_IDS } from "../model/cont
 
 export type EngineRunState = "running" | "bypassed" | "stopped";
 
+/** A preset bank; factory banks (`mutable: 0` from the engine) are read-only. */
+export interface BankInfo {
+  name: string;
+  mutable: boolean;
+}
+
 export interface EngineSnapshot {
   status: ConnectionStatus;
   version: string | null;
@@ -11,7 +17,9 @@ export interface EngineSnapshot {
   params: ReadonlyMap<string, ParamInfo>;
   values: Readonly<Record<string, unknown>>;
   pluginNames: ReadonlyMap<string, string>;
-  banks: readonly string[];
+  banks: readonly BankInfo[];
+  /** Last error the engine reported (id-null errors), until dismissed. */
+  engineMessage: string | null;
   presets: Readonly<Record<string, readonly string[]>>;
   current: { bank: string; preset: string };
   runState: EngineRunState | null;
@@ -28,6 +36,7 @@ const EMPTY: EngineSnapshot = {
   values: {},
   pluginNames: new Map(),
   banks: [],
+  engineMessage: null,
   presets: {},
   current: { bank: "", preset: "" },
   runState: null,
@@ -67,6 +76,7 @@ export class EngineStore {
       else this.stopMeters();
     });
     client.onNotification((method, params) => this.onNotification(method, params));
+    client.onEngineError((engineMessage) => this.update({ engineMessage }));
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -106,6 +116,35 @@ export class EngineStore {
     this.update({ presets: { ...this.snap.presets, [bank]: list } });
   }
 
+  canSaveCurrent(): boolean {
+    const { current, banks } = this.snap;
+    return current.preset !== "" && banks.some((b) => b.name === current.bank && b.mutable);
+  }
+
+  /** Overwrites the current preset with the current settings. */
+  saveCurrent(): void {
+    if (!this.canSaveCurrent()) {
+      throw new Error(`${this.snap.current.bank} is read-only: save the preset to another bank`);
+    }
+    this.client.notify("save_current", []);
+  }
+
+  /** Saves the current settings as `preset` in `bank`, creating the bank if needed. */
+  savePresetAs(bank: string, preset: string): void {
+    const name = preset.trim();
+    const bankName = bank.trim();
+    if (!name || !bankName) throw new Error("bank and preset names must not be empty");
+    if (this.snap.banks.some((b) => b.name === bankName && !b.mutable)) {
+      throw new Error(`${bankName} is read-only: save the preset to another bank`);
+    }
+    this.client.notify("save_preset", [bankName, name]);
+    void this.refreshBanks().catch((e: unknown) => this.fail(e));
+  }
+
+  dismissMessage(): void {
+    this.update({ engineMessage: null });
+  }
+
   setRunState(state: EngineRunState): void {
     this.client.notify("setstate", [state]);
     this.update({ runState: state });
@@ -139,12 +178,11 @@ export class EngineStore {
         this.client.call("getstate"),
       ]);
       const params = parseParameterList(paramList);
-      const bankNames = Array.isArray(banks) ? banks.flatMap((b) => (isRecord(b) && typeof b.name === "string" ? [b.name] : [])) : [];
       this.update({
         version: Array.isArray(version) ? String(version[2]) : null,
         params,
         pluginNames: parsePluginList(pluginList),
-        banks: bankNames,
+        banks: this.readBanks(banks),
         current: this.readCurrent(current),
         runState: isRunState(runState) ? runState : null,
         error: null,
@@ -155,6 +193,21 @@ export class EngineStore {
     } catch (err) {
       this.fail(err);
     }
+  }
+
+  private readBanks(v: unknown): BankInfo[] {
+    if (!Array.isArray(v)) throw new Error(`banks: unexpected reply ${JSON.stringify(v).slice(0, 120)}`);
+    return v.flatMap((b) => (isRecord(b) && typeof b.name === "string" ? [{ name: b.name, mutable: Boolean(b.mutable) }] : []));
+  }
+
+  /** Banks, their preset lists and the current preset, after a save or a presetlist change. */
+  private async refreshBanks() {
+    const [banks, current] = await Promise.all([
+      this.client.call("banks"),
+      this.client.call("get", ["system.current_bank", "system.current_preset"]),
+    ]);
+    this.update({ banks: this.readBanks(banks), presets: {}, current: this.readCurrent(current) });
+    await this.showBank(this.snap.current.bank);
   }
 
   private readCurrent(v: unknown): { bank: string; preset: string } {
@@ -203,8 +256,7 @@ export class EngineStore {
         void this.refreshPreset().catch((e: unknown) => this.fail(e));
         return;
       case "presetlist_changed":
-        this.update({ presets: {} });
-        void this.showBank(this.snap.current.bank).catch((e: unknown) => this.fail(e));
+        void this.refreshBanks().catch((e: unknown) => this.fail(e));
         return;
     }
   }

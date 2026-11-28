@@ -95,3 +95,41 @@ test("reconnects after the engine drops the connection", async ({ page, request 
   await expect(page.getByLabel("Engine Connected")).toBeVisible({ timeout: 10_000 });
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Clean - House of the Rising Sun");
 });
+
+test.describe("saving presets", () => {
+  test("Save is off for a factory preset", async ({ page }) => {
+    await openConnected(page);
+    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  });
+
+  test("saves as a new preset in a new bank, then saves over it", async ({ page, request }) => {
+    await openConnected(page);
+    await page.getByRole("button", { name: "Save as" }).click();
+    const dialog = page.getByRole("dialog", { name: "Save preset" });
+    await dialog.getByRole("combobox", { name: "Bank" }).fill("My Rig");
+    await dialog.getByRole("textbox", { name: "Preset name" }).fill("Clean test");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Clean test");
+    await expect(page.getByText("My Rig ·")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Clean test" })).toHaveAttribute("aria-current", "true");
+    expect(await lastCall(request, "save_preset")).toEqual({ method: "save_preset", params: ["My Rig", "Clean test"] });
+
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => lastCall(request, "save_current")).toEqual({ method: "save_current", params: [] });
+    await expect(page.getByText("Saved Clean test")).toBeVisible();
+  });
+
+  test("warns before replacing an existing preset and offers only writable banks", async ({ page }) => {
+    await openConnected(page);
+    await page.getByRole("button", { name: "Save as" }).click();
+    const dialog = page.getByRole("dialog", { name: "Save preset" });
+    await dialog.getByRole("combobox", { name: "Bank" }).click();
+    await expect(page.getByRole("option", { name: "Scratchpad" })).toBeVisible();
+    await expect(page.getByRole("option", { name: "Musiclab" })).toHaveCount(0);
+    await page.getByRole("option", { name: "Scratchpad" }).click();
+    await dialog.getByRole("textbox", { name: "Preset name" }).fill("livebuffer1");
+    await expect(dialog.getByText("Replaces the existing preset livebuffer1 in Scratchpad.")).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Replace" })).toBeVisible();
+  });
+});

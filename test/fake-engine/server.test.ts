@@ -19,7 +19,7 @@ function nodeSocket(url: string): SocketLike {
 }
 
 async function open(engine: FakeEngine): Promise<GxClient> {
-  const c = new GxClient(`ws://127.0.0.1:${engine.port}/json`, nodeSocket, { reconnectMs: 60_000 });
+  const c = new GxClient(`ws://127.0.0.1:${engine.port}/json`, nodeSocket, { reconnectMs: 60_000, callTimeoutMs: 300 });
   await new Promise<void>((resolve) => {
     const off = c.onStatus((s) => {
       if (s === "open") {
@@ -48,7 +48,10 @@ describe("fake engine with the real client", () => {
       "system.current_bank": "Musiclab",
       "system.current_preset": "Clean - House of the Rising Sun",
     });
-    await expect(c.call("presets")).rejects.toThrow(/wrong argument count/);
+    const errors: string[] = [];
+    c.onEngineError((m) => errors.push(m));
+    await expect(c.call("presets")).rejects.toThrow(/presets: no reply within 300 ms/);
+    expect(errors).toEqual(["presets: Invalid param -- wrong argument count"]);
     c.close();
   });
 

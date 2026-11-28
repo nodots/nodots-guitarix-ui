@@ -51,8 +51,25 @@ export function startFakeEngine(port: number, fixturePath = join(process.cwd(), 
     engine: String(result("getstate")),
   };
   const state = { ...initial };
+  interface Bank {
+    name: string;
+    mutable: number;
+    type: string;
+    presets: string[];
+  }
+  const recordedBanks = (): Bank[] => {
+    const raw = result("banks");
+    if (!Array.isArray(raw)) throw new Error("fixture: banks is not a list");
+    return raw.flatMap((b) =>
+      isRecord(b) && typeof b.name === "string" && Array.isArray(b.presets)
+        ? [{ name: b.name, mutable: Number(b.mutable), type: String(b.type), presets: b.presets.map(String) }]
+        : [],
+    );
+  };
+  let banks = recordedBanks();
   const reset = () => {
     Object.assign(state, initial);
+    banks = recordedBanks();
     values.clear();
     for (const [id, p] of params) values.set(id, p.value);
     calls.length = 0;
@@ -77,8 +94,9 @@ export function startFakeEngine(port: number, fixturePath = join(process.cwd(), 
     const error = (code: number, message: string) => send(c, { jsonrpc: "2.0", id: null, error: { code, message } });
 
     switch (method) {
-      case "getversion":
       case "banks":
+        return reply(banks);
+      case "getversion":
       case "pluginlist":
       case "parameterlist":
         return reply(result(method));
@@ -88,9 +106,31 @@ export function startFakeEngine(port: number, fixturePath = join(process.cwd(), 
         return reply(result(`get_rack_unit_order:[${Number(p[0])}]`));
       case "presets": {
         if (p.length !== 1) return error(-32602, "presets: Invalid param -- wrong argument count");
-        const entry = fixture[`presets:${JSON.stringify(p)}`];
-        if (!isRecord(entry)) return error(-32602, "presets: Invalid params -- unknown bank");
-        return reply(entry.result);
+        const bank = banks.find((b) => b.name === String(p[0]));
+        if (!bank) return error(-32602, "presets: Invalid params -- unknown bank");
+        return reply(bank.presets);
+      }
+      case "save_preset": {
+        // Observed on 0.46.0: a missing bank is created (type "file", mutable), and the
+        // saved preset becomes the current one.
+        const [bankName, name] = [String(p[0]), String(p[1])];
+        let bank = banks.find((b) => b.name === bankName);
+        if (bank && !bank.mutable) return error(-32001, "save_preset: bank is immutable");
+        if (!bank) {
+          bank = { name: bankName, mutable: 1, type: "file", presets: [] };
+          banks = [bank, ...banks];
+        }
+        if (!bank.presets.includes(name)) bank.presets.push(name);
+        state.bank = bankName;
+        state.preset = name;
+        broadcast("presetlist_changed", "presetlist_changed", []);
+        return broadcast("preset", "preset_changed", [state.bank, state.preset]);
+      }
+      case "save_current": {
+        const bank = banks.find((b) => b.name === state.bank);
+        // Verbatim from the engine on 2026-11-28 for a factory bank.
+        if (!bank?.mutable) return error(-32001, "save_current: bank is immutable");
+        return;
       }
       case "get": {
         const out: Record<string, unknown> = {};
