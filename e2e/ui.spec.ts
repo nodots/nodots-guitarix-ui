@@ -229,3 +229,27 @@ test.describe("effect placement", () => {
     await expect.poll(() => lastCall(request, "set")).toEqual({ method: "set", params: ["chorus_mono.pp", 1] });
   });
 });
+
+test.describe("coach", () => {
+  const playing = {
+    title: "The Act We Act", position: 75.4, song: "E5", next: { chord: "A5", in: 1.2 },
+    played: "E5", match: true, checked: 4, matched: 3, confidence: 20.1,
+  };
+
+  test("asks for the track until it plays", async ({ page }) => {
+    await openConnected(page);
+    await expect(page.getByText(/Play “The Act We Act” and the coach will follow it/)).toBeVisible();
+  });
+
+  test("follows the coach: the right chord, then a wrong one", async ({ page, request }) => {
+    await openConnected(page);
+    await request.post(`${ENGINE}/coach/snapshot`, { data: playing });
+    await expect(page.getByLabel("Song chord")).toHaveText("E5");
+    await expect(page.getByLabel("You chord")).toHaveText("E5");
+    await expect(page.getByLabel("Feedback")).toHaveText("✓ Right chord");
+    await expect(page.getByLabel("Score")).toHaveText("Score: 75%");
+    await request.post(`${ENGINE}/coach/snapshot`, { data: { ...playing, song: "D", played: "A", match: false } });
+    await expect(page.getByLabel("Feedback")).toHaveText("✗ Chord is D, not A");
+    await expect(page.getByLabel("Next chord")).toHaveText("Next: A5 in 1.2 s");
+  });
+});
