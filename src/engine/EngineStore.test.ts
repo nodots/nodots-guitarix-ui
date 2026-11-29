@@ -80,6 +80,13 @@ describe("EngineStore against the fake engine", () => {
     other.close();
   });
 
+  it("loads each effect's amp placement (pp) as an option index", async () => {
+    // get returns "post" / "pre"; options are [post, pre]
+    const s = await until(store, (s) => s.rack.length > 0);
+    expect(s.values["chorus_mono.pp"]).toBe(0);
+    expect(s.params.get("chorus_mono.pp")?.options?.map((o) => o.id)).toEqual(["post", "pre"]);
+  });
+
   it("polls float meters and shows their levels", async () => {
     const s = await until(store, (s) => s.meters.left > 0);
     expect(s.meters).toEqual({ left: 0.25, right: 0.25 });
