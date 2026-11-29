@@ -8,9 +8,12 @@
  *
  * HTTP on the same port: GET /calls lists received calls; POST /reset restores the recorded
  * state, clears the call log and drops connected clients (they reconnect).
+ *
+ * It also stands in for the play-along coach: GET /coach/events is a Server-Sent Events
+ * stream of the coach snapshot, which POST /coach/snapshot (a JSON body) replaces.
  */
 import { readFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 import { JsonStream } from "../../src/rpc/jsonStream";
@@ -228,11 +231,34 @@ export function startFakeEngine(port: number, fixturePath = join(process.cwd(), 
     }
   };
 
+  const coachIdle = {
+    title: "The Act We Act", position: null, song: null, next: null, played: "N",
+    match: null, checked: 0, matched: 0, confidence: 0,
+  };
+  let coachSnapshot: unknown = coachIdle;
+  const coachStreams = new Set<ServerResponse>();
+  const sendCoach = (res: ServerResponse) => res.write(`data: ${JSON.stringify(coachSnapshot)}\n\n`);
+
   const http: Server = createServer((req, res) => {
-    if (req.method === "GET" && req.url === "/calls") {
+    if (req.method === "GET" && req.url === "/coach/events") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      coachStreams.add(res);
+      sendCoach(res);
+      req.on("close", () => coachStreams.delete(res));
+    } else if (req.method === "POST" && req.url === "/coach/snapshot") {
+      let body = "";
+      req.on("data", (chunk: Buffer) => (body += chunk.toString()));
+      req.on("end", () => {
+        coachSnapshot = JSON.parse(body);
+        for (const r of coachStreams) sendCoach(r);
+        res.writeHead(204).end();
+      });
+    } else if (req.method === "GET" && req.url === "/calls") {
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(calls));
     } else if (req.method === "POST" && req.url === "/reset") {
       reset();
+      coachSnapshot = coachIdle;
+      for (const r of coachStreams) sendCoach(r);
       for (const c of conns) c.ws.terminate();
       res.writeHead(204).end();
     } else {
@@ -260,6 +286,7 @@ export function startFakeEngine(port: number, fixturePath = join(process.cwd(), 
           new Promise((done) => {
             if (tuner) clearInterval(tuner);
             for (const c of conns) c.ws.terminate();
+            for (const r of coachStreams) r.end();
             wss.close();
             http.close(() => done());
           }),

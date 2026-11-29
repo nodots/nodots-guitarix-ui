@@ -8,6 +8,7 @@ import { AmpPanel } from "./components/AmpPanel";
 import { RackPanel } from "./components/RackPanel";
 import { TunerPanel } from "./components/TunerPanel";
 import { LevelMeter } from "./components/LevelMeter";
+import { CoachPanel } from "./components/CoachPanel";
 
 function Layout() {
   const { error, status, engineMessage } = useEngine();
@@ -45,6 +46,7 @@ function Layout() {
         </Box>
         <Box sx={{ display: "grid", gap: 2, minWidth: 0 }}>
           <AmpPanel />
+          <CoachPanel />
         </Box>
         <Box sx={{ display: "grid", gap: 2, minWidth: 0 }}>
           <TunerPanel />
