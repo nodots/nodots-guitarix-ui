@@ -232,6 +232,8 @@ describe("EngineStore against the fake engine", () => {
   });
 
   it("shows the tuner at load when the engine's tuner is already on", async () => {
+    // Stopping a store whose socket is still connecting makes ws throw.
+    await until(store, (s) => s.params.size > 0);
     store.stop();
     const voice = new WebSocket(`ws://127.0.0.1:${engine.port}/json`);
     await new Promise((resolve) => voice.on("open", resolve));
