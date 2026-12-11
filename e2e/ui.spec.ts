@@ -75,6 +75,16 @@ test("shows the note while the tuner is on", async ({ page, request }) => {
   expect(await lastCall(request, "switch_tuner")).toEqual({ method: "switch_tuner", params: [1] });
 });
 
+test("shows the tuner when another client switches it on, and hides it when switched off", async ({ page, request }) => {
+  await openConnected(page);
+  await request.post(`${ENGINE}/switch_tuner`, { data: { on: 1 } });
+  await expect(page.getByRole("checkbox", { name: "Tuner" })).toBeChecked();
+  await expect(page.getByLabel("Note")).toHaveText("A2");
+  await request.post(`${ENGINE}/switch_tuner`, { data: { on: 0 } });
+  await expect(page.getByRole("checkbox", { name: "Tuner" })).not.toBeChecked();
+  await expect(page.getByLabel("Note")).toHaveCount(0);
+});
+
 test("shows output levels from float meters only", async ({ page, request }) => {
   await openConnected(page);
   await expect(page.getByText("-12.0 dB").first()).toBeVisible();

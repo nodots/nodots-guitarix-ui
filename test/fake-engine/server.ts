@@ -7,7 +7,8 @@
  * connection (the real engine segfaults) when get_updates names a non-float parameter.
  *
  * HTTP on the same port: GET /calls lists received calls; POST /reset restores the recorded
- * state, clears the call log and drops connected clients (they reconnect).
+ * state, clears the call log and drops connected clients (they reconnect); POST /switch_tuner
+ * ({"on": 0|1}) switches the tuner as another client would.
  *
  * It also stands in for the play-along coach: GET /coach/events is a Server-Sent Events
  * stream of the coach snapshot, which POST /coach/snapshot (a JSON body) replaces.
@@ -81,6 +82,8 @@ export function startFakeEngine(port: number, fixturePath = join(process.cwd(), 
     banks = recordedBanks();
     racks.mono = recordedRack(0);
     racks.stereo = recordedRack(1);
+    if (tuner) clearInterval(tuner);
+    tuner = null;
     values.clear();
     for (const [id, p] of params) values.set(id, p.value);
     calls.length = 0;
@@ -100,6 +103,14 @@ export function startFakeEngine(port: number, fixturePath = join(process.cwd(), 
     for (const c of conns) {
       if (c !== except && (c.listens.has(token) || c.listens.has("all"))) send(c, { jsonrpc: "2.0", method, params });
     }
+  };
+
+  /** As the engine does: tuner.on_off follows, and every param listener hears it, the sender included. */
+  const switchTuner = (on: number) => {
+    if (tuner) clearInterval(tuner);
+    tuner = on ? setInterval(() => broadcast("freq", "tuner_changed", [110.37, -23.94]), 100) : null;
+    values.set("tuner.on_off", on);
+    broadcast("param", "set", ["tuner.on_off", on]);
   };
 
   const handle = (c: Conn, req: Record<string, unknown>) => {
@@ -207,9 +218,7 @@ export function startFakeEngine(port: number, fixturePath = join(process.cwd(), 
         state.engine = String(p[0]);
         return broadcast("state", "state_changed", [state.engine]);
       case "switch_tuner":
-        if (tuner) clearInterval(tuner);
-        tuner = Number(p[0]) ? setInterval(() => broadcast("freq", "tuner_changed", [110.37, -23.94]), 100) : null;
-        return;
+        return switchTuner(Number(p[0]) ? 1 : 0);
       case "get_updates": {
         for (const id of p.map(String)) {
           if (params.get(id)?.kind !== "Float") {
@@ -255,6 +264,15 @@ export function startFakeEngine(port: number, fixturePath = join(process.cwd(), 
       });
     } else if (req.method === "GET" && req.url === "/calls") {
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(calls));
+    } else if (req.method === "POST" && req.url === "/switch_tuner") {
+      // Another client (a voice command) switching the tuner; a JSON body {"on": 0|1}.
+      let body = "";
+      req.on("data", (chunk: Buffer) => (body += chunk.toString()));
+      req.on("end", () => {
+        const parsed: unknown = JSON.parse(body);
+        switchTuner(isRecord(parsed) && Number(parsed.on) ? 1 : 0);
+        res.writeHead(204).end();
+      });
     } else if (req.method === "POST" && req.url === "/reset") {
       reset();
       coachSnapshot = coachIdle;

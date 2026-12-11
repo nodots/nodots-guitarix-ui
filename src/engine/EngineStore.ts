@@ -64,6 +64,7 @@ const EMPTY: EngineSnapshot = {
 // Guitarix 0.46.0 sends rack_units_changed to "logger" listeners (send_rack_changed uses f_log_message).
 const LISTEN = ["preset", "state", "param", "freq", "presetlist_changed", "units_changed", "logger"];
 const METER_POLL_MS = 100;
+const TUNER_ON = "tuner.on_off";
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -212,6 +213,16 @@ export class EngineStore {
     this.update({ tuner: on ? { on: true, hz: 0, semitones: 0 } : null });
   }
 
+  /**
+   * The engine broadcasts tuner.on_off to every "param" listener when any client
+   * switches the tuner (switch_tuner), so a tuner switched by voice shows here too.
+   */
+  private followTuner(v: unknown) {
+    const on = Boolean(Number(v));
+    if (on && !this.snap.tuner) this.update({ tuner: { on: true, hz: 0, semitones: 0 } });
+    else if (!on && this.snap.tuner) this.update({ tuner: null });
+  }
+
   private update(patch: Partial<EngineSnapshot>) {
     this.snap = { ...this.snap, ...patch };
     for (const l of this.listeners) l();
@@ -246,6 +257,9 @@ export class EngineStore {
       });
       await this.refreshPreset();
       await this.showBank(this.snap.current.bank);
+      const tuner = await this.client.call("get", [TUNER_ON]);
+      if (!isRecord(tuner)) throw new Error(`get ${TUNER_ON}: unexpected reply ${JSON.stringify(tuner)}`);
+      this.followTuner(tuner[TUNER_ON]);
       this.startMeters();
     } catch (err) {
       this.fail(err);
@@ -335,14 +349,17 @@ export class EngineStore {
       case "set": {
         const values: Record<string, unknown> = { ...this.snap.values };
         let meters = this.snap.meters;
+        let tunerSet = false;
         for (let i = 0; i + 1 < params.length; i += 2) {
           const id = String(params[i]);
           const v = params[i + 1];
+          if (id === TUNER_ON) tunerSet = true;
           if (id === "maxlevel.left" && typeof v === "number") meters = { ...meters, left: v };
           else if (id === "maxlevel.right" && typeof v === "number") meters = { ...meters, right: v };
           else values[id] = this.normalize(id, v);
         }
         this.update({ values, meters });
+        if (tunerSet) this.followTuner(values[TUNER_ON]);
         return;
       }
       case "preset_changed":
