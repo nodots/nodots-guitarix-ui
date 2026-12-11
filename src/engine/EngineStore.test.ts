@@ -218,4 +218,27 @@ describe("EngineStore against the fake engine", () => {
     store.setTuner(false);
     expect(store.getSnapshot().tuner).toBeNull();
   });
+
+  it("follows the tuner when another client switches it", async () => {
+    await until(store, (s) => s.params.size > 0);
+    const voice = new WebSocket(`ws://127.0.0.1:${engine.port}/json`);
+    await new Promise((resolve) => voice.on("open", resolve));
+    voice.send(JSON.stringify({ jsonrpc: "2.0", method: "switch_tuner", params: [1] }) + "\n");
+    const on = await until(store, (s) => (s.tuner?.hz ?? 0) > 0);
+    expect(on.tuner).toEqual({ on: true, hz: 110.37, semitones: -23.94 });
+    voice.send(JSON.stringify({ jsonrpc: "2.0", method: "switch_tuner", params: [0] }) + "\n");
+    await until(store, (s) => s.tuner === null);
+    voice.close();
+  });
+
+  it("shows the tuner at load when the engine's tuner is already on", async () => {
+    store.stop();
+    const voice = new WebSocket(`ws://127.0.0.1:${engine.port}/json`);
+    await new Promise((resolve) => voice.on("open", resolve));
+    voice.send(JSON.stringify({ jsonrpc: "2.0", method: "switch_tuner", params: [1] }) + "\n");
+    voice.close();
+    store = new EngineStore(new GxClient(`ws://127.0.0.1:${engine.port}/json`, nodeSocket, { reconnectMs: 60_000 }));
+    store.start();
+    await until(store, (s) => (s.tuner?.hz ?? 0) > 0);
+  });
 });

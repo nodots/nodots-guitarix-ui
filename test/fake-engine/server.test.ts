@@ -74,6 +74,29 @@ describe("fake engine with the real client", () => {
     b.close();
   });
 
+  it("broadcasts tuner.on_off to every param listener on switch_tuner, the sender too, like the real engine", async () => {
+    // Recorded on the office-media Pi's engine on 2026-12-11.
+    const a = await open(engine);
+    const b = await open(engine);
+    const seenA: unknown[] = [];
+    const seenB: unknown[] = [];
+    a.onNotification((m, p) => m === "set" && seenA.push(p));
+    b.onNotification((m, p) => m === "set" && seenB.push(p));
+    a.notify("listen", ["param"]);
+    b.notify("listen", ["param"]);
+    await a.call("getstate");
+    await b.call("getstate");
+    a.notify("switch_tuner", [1]);
+    await expect(b.call("get", ["tuner.on_off"])).resolves.toEqual({ "tuner.on_off": 1 });
+    a.notify("switch_tuner", [0]);
+    await expect(a.call("get", ["tuner.on_off"])).resolves.toEqual({ "tuner.on_off": 0 });
+    await b.call("getstate");
+    expect(seenA).toEqual([["tuner.on_off", 1], ["tuner.on_off", 0]]);
+    expect(seenB).toEqual([["tuner.on_off", 1], ["tuner.on_off", 0]]);
+    a.close();
+    b.close();
+  });
+
   it("drops the connection on a non-float get_updates id, like the real engine", async () => {
     const c = await open(engine);
     const closed = new Promise<void>((resolve) => c.onStatus((s) => s === "closed" && resolve()));
